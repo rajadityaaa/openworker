@@ -3019,6 +3019,19 @@ class SessionManager:
             profile["key_set_at"] = date.today().isoformat()
         self.secrets.put(f"provider:{name}", profile)
         self._refresh_provider(name)
+
+        # Custom OpenAI-compatible endpoints expose their actual available
+        # models through /models. Discover them so local servers such as
+        # llama.cpp/vLLM persist a selectable model instead of falling back
+        # to the built-in OpenAI model list.
+        discovered: list[str] = []
+        if name == "openai":
+            base_url = (profile.get("base_url") or "").strip()
+            if base_url:
+                discovered = self._openai_endpoint_models(base_url)
+                for model_id in discovered:
+                    self.add_model(model_id)
+
         # Convenience: if the provider recommends a model and it's actually available, add it to
         # the curated list so it shows up in the composer right after configuring the provider.
         rec = d.recommended_model
@@ -3030,7 +3043,13 @@ class SessionManager:
         # First working provider wins the default: if the current default model belongs to a
         # provider with no usable config (the fresh-install gpt-5.6-sol case), switch the default to
         # this provider's model. A default that already works is never stolen.
-        if added and not self._provider_configured(self._model_provider(self.model)):
+        if discovered and not self._provider_configured(
+            self._model_provider(self.model)
+        ):
+            self.set_default_model(discovered[0])
+        elif added and not self._provider_configured(
+            self._model_provider(self.model)
+        ):
             self.set_default_model(added)
         return {"ok": True, "provider": name, "recommended_model": rec}
 
@@ -3228,6 +3247,30 @@ class SessionManager:
         except Exception:
             return []
 
+    def _openai_endpoint_models(self, base_url: str) -> list[str]:
+        """Live list of models exposed by a custom OpenAI-compatible endpoint.
+        Best-effort: unreachable or malformed endpoints return an empty list.
+        """
+        base = (base_url or "").strip().rstrip("/")
+        if not base:
+            return []
+
+        try:
+            import httpx
+
+            resp = httpx.get(base + "/models", timeout=2.0)
+            if resp.status_code >= 300:
+                return []
+
+            data = resp.json()
+            return [
+                str(m["id"])
+                for m in data.get("data", [])
+                if isinstance(m, dict) and m.get("id")
+            ]
+        except Exception:
+            return []
+ 
     def _curated_models(self) -> list[str]:
         """The models offered in the composer's selector: every curated-matrix model
         (`get_settings` culls the ones whose provider has no key) plus custom ids the user

@@ -565,6 +565,43 @@ def test_provider_suggested_models(tmp_path, monkeypatch):
     assert all(not m.startswith("ollama:") for m in sugg)
 
 
+def test_custom_openai_endpoint_discovers_local_model(tmp_path, monkeypatch):
+    monkeypatch.setenv("COWORKER_STATE_DIR", str(tmp_path / "state"))
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+
+    from coworker.server.manager import SessionManager
+
+    class FakeResponse:
+        status_code = 200
+
+        def json(self):
+            return {
+                "object": "list",
+                "data": [
+                    {"id": "local-llama"},
+                ],
+            }
+
+    def fake_get(url, **kwargs):
+        assert url == "http://localhost:8080/v1/models"
+        return FakeResponse()
+
+    monkeypatch.setattr("httpx.get", fake_get)
+
+    mgr = SessionManager(data_dir=tmp_path)
+
+    res = mgr.set_provider(
+        "openai",
+        {
+            "api_key": "test-key",
+            "base_url": "http://localhost:8080/v1",
+        },
+    )
+
+    assert res["ok"] is True
+    assert "local-llama" in mgr.get_settings()["models"]
+
+
 # -- last-used tracking (router on_use hook + manager persistence) ----------------
 
 
